@@ -284,3 +284,92 @@ test('analyze и recentChange переживают сотни тысяч виз�
   assert.equal(r.summary.from, TODAY - 400);
   assert.ok(recentChange(visits, { today: TODAY }));
 });
+
+test('parseDelimited: титул, пустая строка и sep= не ломают выбор разделителя', () => {
+  const body = 'Клиент;Дата;Сумма\nИванова Анна;05.03.2024;1500';
+  assert.deepEqual(parseDelimited(`Отчёт по визитам\n\n${body}`), [['Отчёт по визитам'], ['Клиент', 'Дата', 'Сумма'], ['Иванова Анна', '05.03.2024', '1500']]);
+  assert.deepEqual(parseDelimited('sep=;\na,b;c\n1,2;3'), [['a,b', 'c'], ['1,2', '3']]);
+});
+
+test('parseDelimited: пробел перед кавычкой и незакрытая кавычка', () => {
+  assert.deepEqual(parseDelimited('а;б\n "x;y";z'), [['а', 'б'], ['x;y', 'z']]);
+  assert.deepEqual(parseDelimited('а;"б\nв;г\nд;е'), [['а', '"б'], ['в', 'г'], ['д', 'е']]);
+});
+
+test('detectColumns: строка «Период» над заголовками не принимается за данные', () => {
+  const rows = [
+    ['Период', '01.03.2024 - 31.03.2024'],
+    ['Клиент', 'Дата создания', 'Дата визита', 'Сумма'],
+    ['Иванова Анна', '01.03.2024', '05.03.2024', '1500'],
+    ['Петрова Ольга', '02.03.2024', '06.03.2024', '1800'],
+  ];
+  const { map, dataStart } = detectColumns(rows);
+  assert.equal(dataStart, 2);
+  assert.deepEqual([map.client, map.date, map.amount], [0, 2, 3]);
+});
+
+test('detectColumns: без заголовков диапазон дат в титуле не считается началом данных', () => {
+  const rows = [
+    ['Период', '01.03.2024 - 31.03.2024'],
+    ['05.03.2024 14:30', 'Иванова Анна', '1500'],
+    ['06.03.2024 10:00', 'Петрова Ольга', '1800'],
+  ];
+  assert.equal(detectColumns(rows).dataStart, 1);
+});
+
+test('«Фамилия» и «Имя» в разных колонках: клиент — «Фамилия Имя», тёзки не склеиваются', () => {
+  const rows = [
+    ['Фамилия', 'Имя', 'Отчество', 'Дата визита', 'Услуга', 'Сумма'],
+    ['Иванова', 'Анна', 'Петровна', '05.03.2024', 'Маникюр', '1500'],
+    ['Смирнова', 'Анна', 'Ивановна', '06.03.2024', 'Стрижка', '1800'],
+  ];
+  const { map, dataStart } = detectColumns(rows);
+  assert.deepEqual(map, { client: 0, date: 3, amount: 5, service: 4, phone: -1, status: -1 });
+  const { visits } = buildVisits(rows, map, dataStart);
+  assert.deepEqual(visits.map((v) => v.client), ['Иванова Анна Петровна', 'Смирнова Анна Ивановна']);
+  assert.equal(new Set(visits.map((v) => v.key)).size, 2);
+});
+
+test('phoneForLink: добавочный номер отбрасывается', () => {
+  assert.equal(phoneForLink('+7 916 123 45 67 доб. 12'), '+79161234567');
+  assert.equal(phoneForLink('8 (916) 123-45-67, вн. 345'), '+79161234567');
+  assert.equal(phoneForLink('+7 916 123 45 67 ext 5'), '+79161234567');
+  assert.equal(phoneForLink('+7 916 123 45 67#12'), '+79161234567');
+  assert.equal(phoneForLink('+7 916 123 45 67 x12'), '+79161234567');
+});
+
+test('firstName и messages: имя из заглавных букв приводится к виду «Анна»', () => {
+  assert.equal(firstName('ИВАНОВА АННА'), 'Анна');
+  assert.equal(firstName('ИВАНОВА АННА-МАРИЯ'), 'Анна-Мария');
+  for (const n of ['Амин', 'Ясин', 'Айдын', 'Эмин', 'Рамин']) assert.equal(firstName(`Иванов ${n}`), n);
+  const text = messages({ name: 'ИВАНОВА АННА', daysSince: 40, interval: 30, intervalSource: 'own', service: '' })[0].text;
+  assert.ok(text.startsWith('Анна, здравствуйте!'));
+});
+
+test('analyze: средний чек считается по дням, а не по строкам услуг', () => {
+  // 10 дней назад три услуги по 1000, 40 дней назад одна на 1000: 4000 / 2 дня = 2000
+  const v = [...visitsOf('Анна', [10, 10, 10, 40])];
+  const [c] = analyze(v, { today: TODAY }).clients;
+  assert.equal(c.avgCheck, 2000);
+  assert.equal(c.total, 4000);
+  assert.equal(c.visits, 2);
+});
+
+test('заголовок: титул с двумя похожими словами не побеждает настоящую шапку', () => {
+  const rows = [
+    ['Клиенты салона', 'Дата выгрузки: 01.04.2024'],
+    ['Клиент', 'Телефон', 'Дата визита', 'Услуга', 'Сумма'],
+    ['Иванова Анна', '+79161234567', '05.03.2024', 'Стрижка', '1500'],
+    ['Петрова Мария', '+79161234568', '06.03.2024', 'Окрашивание', '4500'],
+  ];
+  const { map, dataStart } = detectColumns(rows);
+  assert.deepEqual([dataStart, map.client, map.date, map.service, map.amount, map.phone], [2, 0, 2, 3, 4, 1]);
+});
+
+test('без заголовков: любые понятные форматы даты находят первую строку данных', () => {
+  for (const date of ['05.03.2024', '5.3.24', '2024-03-05', '05/03/2024', '05.03.2024 14:30', '2024-03-05T10:00:00+03:00', '5 марта 2024', '5 марта 2024 г.', '05-03-2024']) {
+    const rows = [['Иванова Анна', date, '1500'], ['Петрова Мария', date, '2500'], ['Сидорова Ольга', date, '900']];
+    const { map, dataStart } = detectColumns(rows);
+    assert.deepEqual([dataStart, map.date, map.client], [0, 1, 0], date);
+  }
+});

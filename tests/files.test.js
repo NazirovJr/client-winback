@@ -111,3 +111,98 @@ test('readXlsx: длинные числа не теряют цифр, несущ
   assert.equal(rows[0][0], '89991234567123');
   assert.equal(rows[0][1], 'a\ufffdbп');
 });
+
+const sheetXml = (rows) => `<worksheet ${NS}><sheetData>${rows}</sheetData></worksheet>`;
+const textRow = (t) => `<row r="1"><c r="A1" t="inlineStr"><is><t>${t}</t></is></c></row>`;
+const toAb = (buf) => buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.length);
+
+test('readXlsx: скрытые листы пропускаются', async () => {
+  const files = book([
+    { name: 'Скрытый', file: 'sheet1.xml', rows: MAIN_ROWS },
+    { name: 'Видимый', file: 'sheet2.xml', rows: textRow('видимый') },
+  ]);
+  files['xl/workbook.xml'] = files['xl/workbook.xml'].replace('name="Скрытый"', 'name="Скрытый" state="hidden"');
+  assert.deepEqual(await readXlsx(zip(files)), [['видимый']]);
+  files['xl/workbook.xml'] = files['xl/workbook.xml'].replace('state="hidden"', 'state="veryHidden"');
+  assert.deepEqual(await readXlsx(zip(files)), [['видимый']]);
+});
+
+test('readXlsx: сводка без дат пропускается, берётся лист с датами', async () => {
+  const rows = await readXlsx(zip(book([
+    { name: 'Сводка', file: 'sheet1.xml', rows: textRow('Итого') },
+    { name: 'Визиты', file: 'sheet2.xml', rows: MAIN_ROWS },
+  ])));
+  assert.equal(rows[1][0], 'Анна Иванова');
+});
+
+test('readXlsx: нет листа с датами — берётся первый видимый', async () => {
+  const rows = await readXlsx(zip(book([
+    { name: 'Один', file: 'sheet1.xml', rows: textRow('первый') },
+    { name: 'Два', file: 'sheet2.xml', rows: textRow('второй') },
+  ])));
+  assert.deepEqual(rows, [['первый']]);
+});
+
+test('readXlsx: дата текстом тоже считается датой листа', async () => {
+  const rows = await readXlsx(zip(book([
+    { name: 'Сводка', file: 'sheet1.xml', rows: textRow('Итого') },
+    { name: 'Визиты', file: 'sheet2.xml', rows: textRow('05.11.2026') },
+  ])));
+  assert.deepEqual(rows, [['05.11.2026']]);
+});
+
+test('readXlsx: битое сжатие даёт понятное сообщение', async () => {
+  const files = book([{ name: 'Визиты', file: 'sheet1.xml', rows: MAIN_ROWS }]);
+  const buf = Buffer.from(zip(files));
+  const at = buf.indexOf(Buffer.from('xl/worksheets/sheet1.xml')) + 'xl/worksheets/sheet1.xml'.length;
+  for (let i = 0; i < 40; i++) buf[at + i] = 0xff;
+  await assert.rejects(readXlsx(toAb(buf)), (e) => /Файл повреждён/.test(e.message) && /сохраните/.test(e.message));
+});
+
+test('readXlsx: без DecompressionStream просим CSV', async () => {
+  const saved = globalThis.DecompressionStream;
+  delete globalThis.DecompressionStream;
+  try {
+    await assert.rejects(readXlsx(zip(book([{ name: 'Визиты', file: 'sheet1.xml', rows: MAIN_ROWS }]))), /не умеет читать XLSX.*CSV/);
+  } finally {
+    globalThis.DecompressionStream = saved;
+  }
+});
+
+test('readXlsx: zip64 даёт совет сохранить как CSV', async () => {
+  const buf = Buffer.from(zip(book([{ name: 'Визиты', file: 'sheet1.xml', rows: MAIN_ROWS }])));
+  const eocd = buf.lastIndexOf(Buffer.from([0x50, 0x4b, 5, 6]));
+  buf.writeUInt16LE(0xffff, eocd + 10);
+  buf.writeUInt32LE(0xffffffff, eocd + 16);
+  await assert.rejects(readXlsx(toAb(buf)), /слишком большой.*CSV/);
+});
+
+test('readXlsx: книга без листов даёт понятное сообщение', async () => {
+  await assert.rejects(readXlsx(zip({ 'xl/workbook.xml': '<workbook/>' })), /не нашлось ни одного листа/);
+});
+
+test('readXlsx: огромный лист обрывается по ходу распаковки', async () => {
+  const pad = ' '.repeat(1 << 20);
+  let rows = textRow('x');
+  for (let i = 0; i < 200; i++) rows += pad;
+  const files = book([{ name: 'Визиты', file: 'sheet1.xml', rows }]);
+  await assert.rejects(readXlsx(zip(files)), (e) => /слишком большой/.test(e.message) && /CSV/.test(e.message));
+});
+
+test('readXlsx: пустая ячейка <v></v> остаётся пустой, а не нулём', async () => {
+  const rows = await readXlsx(zip(book([{ name: 'Визиты', file: 'sheet1.xml', rows:
+    '<row r="1"><c r="A1" t="inlineStr"><is><t>a</t></is></c><c r="B1"><v></v></c><c r="C1" s="1"><v></v></c></row>' }])));
+  assert.deepEqual(rows, [['a', '', '']]);
+});
+
+test('decodeText: UTF-16BE с BOM и UTF-16 без BOM', () => {
+  const be = (s) => Buffer.from(s, 'utf16le').swap16();
+  assert.equal(decodeText(toAb(Buffer.concat([Buffer.from([0xfe, 0xff]), be('Клиент;Дата')]))), 'Клиент;Дата');
+  assert.equal(decodeText(toAb(be('Клиент;Дата'))), 'Клиент;Дата');
+  assert.equal(decodeText(toAb(Buffer.from('Client;Date', 'utf16le'))), 'Client;Date');
+  assert.equal(decodeText(toAb(be('Client;Date'))), 'Client;Date');
+});
+
+test('decodeText: UTF-8 с BOM читается без лишнего символа', () => {
+  assert.equal(decodeText(toAb(Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('Клиент')]))), 'Клиент');
+});

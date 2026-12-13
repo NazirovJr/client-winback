@@ -9,31 +9,52 @@ const MONTHS = ['янв', 'фев', 'мар', 'апр', 'ма', 'июн', 'ию�
 
 // ---------- разбор текста ----------
 
+// Разделитель — самое частое ненулевое число вхождений по строкам, где он есть: титулы и пустые строки не мешают.
 function detectDelimiter(src) {
   const lines = src.split('\n').filter((l) => l.trim()).slice(0, 10);
   let best = '\t';
-  let bestScore = 0;
+  let bestLines = 0;
+  let bestCount = 0;
   for (const d of ['\t', ';', ',']) {
-    const score = Math.min(...lines.map((l) => l.split(d).length - 1));
-    if (score > bestScore) { best = d; bestScore = score; }
+    const freq = new Map();
+    for (const l of lines) {
+      const n = l.split(d).length - 1;
+      if (n) freq.set(n, (freq.get(n) || 0) + 1);
+    }
+    for (const [n, k] of freq) {
+      if (k > bestLines || (k === bestLines && n > bestCount)) { best = d; bestLines = k; bestCount = n; }
+    }
   }
   return best;
 }
 
 export function parseDelimited(text) {
-  const src = String(text).replace(/^﻿/, '').replace(/\r\n?/g, '\n');
-  const delim = detectDelimiter(src);
+  let src = String(text).replace(/^﻿/, '').replace(/\r\n?/g, '\n');
+  // Excel пишет первой строкой `sep=;` — это не данные
+  const sep = src.match(/^sep=(.)\n/i);
+  if (sep) src = src.slice(sep[0].length);
+  const delim = sep ? sep[1] : detectDelimiter(src);
   const rows = [];
   let row = [];
   let cell = '';
   let quoted = false;
+  let noClosing = false; // нашлась незакрытая кавычка: дальше они обычные символы, иначе она съест весь остаток
+  const opens = (from) => {
+    for (let k = from + 1; k < src.length; k++) {
+      if (src[k] !== '"') continue;
+      if (src[k + 1] !== '"') return true;
+      k++;
+    }
+    noClosing = true;
+    return false;
+  };
   for (let i = 0; i < src.length; i++) {
     const ch = src[i];
     if (quoted) {
       if (ch !== '"') cell += ch;
       else if (src[i + 1] === '"') { cell += '"'; i++; }
       else quoted = false;
-    } else if (ch === '"' && cell === '') quoted = true;
+    } else if (ch === '"' && cell.trim() === '' && !noClosing && opens(i)) { quoted = true; cell = ''; }
     else if (ch === delim) { row.push(cell); cell = ''; }
     else if (ch === '\n') { row.push(cell); rows.push(row); row = []; cell = ''; }
     else cell += ch;
@@ -112,21 +133,44 @@ const HEADER_RULES = [
   ['date', /дата|date|^день$|время визита/i],
   ['amount', /сумм|стоимост|оплач|цена|итог|выручк|чек|amount|total|price|paid/i],
   ['service', /услуг|service|процедур|наименован|товар/i],
-  ['client', /клиент|фио|ф\.и\.о|имя|посетител|гость|покупател|пациент|client|customer|name/i],
+  ['client', /клиент|фио|ф\.и\.о|фамили|имя|посетител|гость|покупател|пациент|client|customer|name/i],
 ];
 // Если подходящих заголовков несколько, берём тот, что точнее: «Дата визита», а не «Дата создания записи».
 const PREFER = { date: /визит|сеанс|посещ|оказан|visit/i, client: /клиент|client|customer/i };
 const SKIP = { date: /созда|рожд|измен|created|birth/i, client: /сотрудник|мастер|специалист|администратор|услуг|staff|employee/i };
+// «Фамилия» + «Имя» (+ «Отчество») в соседних колонках: клиентом считается «Фамилия», имя доклеивает buildVisits
+const GIVEN = /^(имя|отчество)(\s+клиента)?$/i;
+const givenCols = (header, client) => (header && /фамили/i.test(header[client] ?? '')
+  ? header.map((h, i) => (GIVEN.test(h) ? i : -1)).filter((i) => i >= 0) : []);
 const PHONE = /^\+?[\d\s()\-]{10,18}$/;
+
+// Дата визита, а не «01.03 - 31.03» или «дата и текст»: после даты допустимо только время
+const isVisitDate = (c) => parseDate(c) !== null
+  && /^[\d./-]+$|^\d{1,2}\s+[а-яё]+\.?\s+\d{4}$/i.test(c.trim().toLowerCase().replace(/[t\s]\d{1,2}:\d{2}.*$/, '').replace(/\s*г\.?$/, ''));
 
 const isPhone = (c) => PHONE.test(c) && c.replace(/\D/g, '').length >= 10 && parseDate(c) === null;
 
-// Ищет первую строку с датой; строка над ней считается заголовком. Возвращает индексы колонок (или -1).
+const roleOf = (h) => HEADER_RULES.find(([, re]) => re.test(h))?.[0];
+const headerRoles = (r) => (r.some(isVisitDate) ? 0 : new Set(r.map(roleOf).filter(Boolean)).size);
+
+// Заголовок ищем по названиям колонок среди первых строк, титулы над ним не мешают; без него — первая строка с датой.
+// Возвращает индексы колонок (или -1).
 export function detectColumns(rows) {
-  const start = rows.findIndex((r) => r.filter((c) => c !== '').length >= 2 && r.some((c) => parseDate(c) !== null));
   const map = { client: -1, date: -1, amount: -1, service: -1, phone: -1, status: -1 };
-  if (start < 0) return { map, dataStart: 0, header: null };
-  const header = start > 0 && !rows[start - 1].some((c) => parseDate(c) !== null) ? rows[start - 1] : null;
+  // из похожих строк берём ту, где названий больше: титул «Клиенты, дата выгрузки …» не должен победить настоящую шапку
+  let found = -1;
+  let most = 1;
+  rows.slice(0, Math.min(10, rows.length - 1)).forEach((r, i) => {
+    const n = headerRoles(r);
+    if (n > most) { found = i; most = n; }
+  });
+  let start = found + 1;
+  let header = found >= 0 ? rows[found] : null;
+  if (found < 0) {
+    start = rows.findIndex((r) => r.filter((c) => c !== '').length >= 2 && r.some(isVisitDate));
+    if (start < 0) return { map, dataStart: 0, header: null };
+    header = start > 0 && !rows[start - 1].some(isVisitDate) ? rows[start - 1] : null;
+  }
   const sample = rows.slice(start, start + 60);
   const width = Math.max(...sample.map((r) => r.length), header ? header.length : 0);
   const taken = new Set();
@@ -135,8 +179,10 @@ export function detectColumns(rows) {
   if (header) {
     for (const [role, re] of HEADER_RULES) {
       const hits = header.map((h, i) => (re.test(h) && !taken.has(i) && !SKIP[role]?.test(h) ? i : -1)).filter((i) => i >= 0);
-      if (hits.length) take(role, hits.find((i) => PREFER[role]?.test(header[i])) ?? hits[0]);
+      const surname = role === 'client' ? hits.find((i) => /фамили/i.test(header[i])) : undefined;
+      if (hits.length) take(role, surname ?? hits.find((i) => PREFER[role]?.test(header[i])) ?? hits[0]);
     }
+    for (const i of givenCols(header, map.client)) taken.add(i);
   }
 
   const stats = [];
@@ -193,9 +239,10 @@ export function resolveKeys(visits) {
 export function buildVisits(rows, map, dataStart = 0) {
   const visits = [];
   const skipped = { noDate: 0, noClient: 0, cancelled: 0 };
+  const given = givenCols(dataStart > 0 ? rows[dataStart - 1] : null, map.client);
   for (const r of rows.slice(dataStart)) {
     const cell = (i) => (i >= 0 ? r[i] ?? '' : '');
-    const client = cell(map.client);
+    const client = [cell(map.client), ...given.map(cell)].filter(Boolean).join(' ');
     const day = parseDate(cell(map.date));
     if (!client) { skipped.noClient++; continue; }
     if (day === null) { skipped.noDate++; continue; }
@@ -249,7 +296,14 @@ export function analyze(allVisits, { today = todayDay(), fallbackInterval = null
     const days = uniqueDays(past);
     const service = mostFrequent(past.map((v) => v.service));
     const serviceDays = uniqueDays(past.filter((v) => v.service === service));
-    const amounts = past.map((v) => v.amount).filter((a) => a > 0);
+    // строка файла может быть услугой, а не визитом: чек считаем по сумме за день
+    const perDay = new Map();
+    let total = 0;
+    for (const v of past) {
+      if (!(v.amount > 0)) continue;
+      perDay.set(v.day, (perDay.get(v.day) || 0) + v.amount);
+      total += v.amount;
+    }
     const lastVisit = past.reduce((a, b) => (b.day >= a.day ? b : a));
     clients.push({
       key,
@@ -263,8 +317,8 @@ export function analyze(allVisits, { today = todayDay(), fallbackInterval = null
       daysSince: today - days[days.length - 1],
       service,
       lastService: lastVisit.service,
-      avgCheck: amounts.length ? Math.round(mean(amounts)) : null,
-      total: amounts.reduce((s, a) => s + a, 0),
+      avgCheck: perDay.size ? Math.round(total / perDay.size) : null,
+      total,
       interval: (service && ownInterval(serviceDays)) || ownInterval(days),
       intervalSource: 'own',
       booked: list.some((v) => v.day > today),
@@ -373,7 +427,7 @@ export function compareGroups(snapshot, visits, today) {
 
 // Номер для ссылок tel:, t.me, wa.me. Российские 8XXXXXXXXXX и XXXXXXXXXX приводим к +7.
 export function phoneForLink(phone) {
-  const d = String(phone ?? '').replace(/\D/g, '');
+  const d = String(phone ?? '').replace(/\s*(?:доб|вн|ext|x|#)[\s\S]*$/i, '').replace(/\D/g, ''); // без добавочного
   if (d.length === 11 && d[0] === '8') return `+7${d.slice(1)}`;
   if (d.length === 10 && d[0] === '9') return `+7${d}`;
   return d.length >= 11 && d.length <= 15 ? `+${d}` : '';
@@ -432,13 +486,17 @@ export function everyPhrase(days) {
 // Имена, которые по окончанию похожи на фамилии.
 const NAMES = new Set(('марина ирина екатерина алина полина кристина христина ева лев константин валентин валентина карина галина арина нина дина регина '
   + 'ангелина альбина сабина эвелина антонина мадина амина зарина янина фаина альвина элина каролина аделина каталина жасмина розалина эльвина алевтина '
-  + 'дарина рина катерина александрина георгина вениамин мартин демьян лукьян севастьян ян марко данко').split(' '));
+  + 'амин ясин айдын эмин рамин дарина рина катерина александрина георгина вениамин мартин демьян лукьян севастьян ян марко данко').split(' '));
 
 const SURNAME = /(ов|ова|ев|ева|ёв|ёва|ин|ина|ын|ына|ский|ская|цкий|цкая|ко|ян|дзе|швили|ук|юк|ич|вна|чна|оглы|кызы|зода)$/i;
 
+// «АННА-МАРИЯ» → «Анна-Мария»
+const properCase = (w) => (w === w.toUpperCase() && w !== w.toLowerCase()
+  ? w.toLowerCase().replace(/(^|-)(\p{L})/gu, (_, a, b) => a + b.toUpperCase()) : w);
+
 export function firstName(full) {
   const words = full.replace(/[^\p{L}\s-]/gu, ' ').split(/\s+/).filter((w) => w.length > 1);
-  return words.find((w) => !SURNAME.test(w) || NAMES.has(w.toLowerCase().replace(/ё/g, 'е'))) || words[0] || full.trim();
+  return properCase(words.find((w) => !SURNAME.test(w) || NAMES.has(w.toLowerCase().replace(/ё/g, 'е'))) || words[0] || full.trim());
 }
 
 export function messages(client) {
