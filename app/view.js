@@ -80,10 +80,11 @@ export function summaryBlock({ summary }, filter) {
     return rect;
   }).join('');
   const toWrite = counts.due + counts.risk;
+  const waiting = [counts.due && `${number(counts.due)} пора прийти`, counts.risk && `${number(counts.risk)} уже ${plural(counts.risk, ['задерживается', 'задерживаются', 'задерживаются'])}`].filter(Boolean).join(', ');
   const lead = toWrite
     ? `<h2>${number(toWrite)} ${plural(toWrite, ['клиенту', 'клиентам', 'клиентам'])} пора написать</h2>
-       <p>${number(counts.due)} пора прийти, ${number(counts.risk)} уже задерживаются. Ещё ${number(counts.lost)} не приходят вдвое дольше обычного.</p>`
-    : `<h2>Сегодня писать некому</h2><p>Никто не выбился из графика, кроме тех, кто уже пропал: ${number(counts.lost)}.</p>`;
+       <p>${waiting}.${counts.lost ? ` Ещё ${number(counts.lost)} не ${plural(counts.lost, ['приходит', 'приходят', 'приходят'])} вдвое дольше обычного.` : ''}</p>`
+    : `<h2>Сегодня писать некому</h2><p>Никто не выбился из графика${counts.lost ? `, кроме тех, кто уже пропал: ${number(counts.lost)}` : ''}.</p>`;
   const chips = FILTERS.map((f) => ({ ...f, n: f.statuses.reduce((s, k) => s + counts[k], 0) }))
     .filter((f) => f.n || f.id === 'write')
     .map((f) => `<button class="chip" type="button" data-filter="${f.id}" aria-pressed="${f.id === filter}">${f.statuses.map((s) => `<i class="dot s-${s}"></i>`).join('')}${f.label} <b>${number(f.n)}</b></button>`).join('');
@@ -185,21 +186,23 @@ function verdict({ test, control }) {
   return `<p>${text}${small ? ' Но в одной из групп меньше 30 человек, поэтому разница может быть случайной.' : ''}</p>`;
 }
 
+const NO_MATCH = '<p class="hint">Клиенты из сохранённого списка в этом файле не нашлись. Проверьте, что колонки имени и телефона выбраны так же, как при сохранении.</p>';
+
 function comparison(check) {
   const line = (label, g) => `<tr><th>${label}</th><td>${number(g.returned)} из ${number(g.total)}</td><td><b>${g.total ? percent(g.returned / g.total) : '–'}</b></td></tr>`;
   return `<table><caption>Кто пришёл за ${humanDays(check.days)} после снимка</caption>${line('В списке на сообщение', check.test)}${line('Оставлены для сравнения', check.control)}</table>`;
 }
 
-export function checkTab({ snapshot, check, hold, toWrite, isDemo, canRemind }) {
+export function checkTab({ snapshot, check, hold, toWrite, isDemo, canRemind, matched, holdPercent }) {
   const saved = snapshot && `<p>Список от ${formatDay(snapshot.day)} сохранён на этом устройстве: ${people(snapshot.test.length)} к сообщениям, ${number(snapshot.control.length)} для сравнения.</p>`;
   return `
   <article>
     <h2>Работают ли ваши сообщения</h2>
     <p>Часть клиентов вернётся и без напоминаний. Чтобы увидеть вклад сообщений, оставьте небольшую группу без них и через месяц сравните.</p>
-    <label class="switch"><input id="hold" type="checkbox"${hold ? ' checked' : ''}><span>Не писать 15% списка, оставить для сравнения</span></label>
+    <label class="switch"><input id="hold" type="checkbox"${hold ? ' checked' : ''}><span>Не писать ${holdPercent}% списка, оставить для сравнения</span></label>
     ${isDemo
     ? `<p class="hint">Так выглядит сверка через месяц. В примере никому не писали, поэтому разница между группами случайна: на маленькой базе это обычное дело.</p>${check ? comparison(check) : ''}`
-    : `${saved ?? ''}${check ? comparison(check) + verdict(check) : snapshot ? '<p class="hint">Загрузите сюда свежую выгрузку через месяц, и появится сравнение.</p>' : ''}
+    : `${saved ?? ''}${check ? (matched === 0 ? NO_MATCH : comparison(check) + verdict(check)) : snapshot ? '<p class="hint">Загрузите сюда свежую выгрузку через месяц, и появится сравнение.</p>' : ''}
       <div class="actions">
         <button class="button${snapshot ? '' : ' primary'}" id="save-list" type="button"${toWrite ? '' : ' disabled'}>${snapshot ? 'Запомнить новый список' : 'Запомнить сегодняшний список'}</button>
         ${snapshot ? '<button class="button" id="forget-list" type="button">Удалить сохранённый</button>' : ''}

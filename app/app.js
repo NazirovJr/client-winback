@@ -14,7 +14,7 @@ const HOLD_PERCENT = 15;
 const SNAPSHOT_KEY = 'kto-propal:snapshot';
 
 const fresh = () => ({
-  sources: [], isDemo: false, today: null, fallbackWeeks: 0, staleNote: '',
+  sources: [], isDemo: false, today: null, fallbackWeeks: 0, staleNote: '', todayManual: false,
   visits: [], skipped: {}, result: null,
   tab: 'list', filter: 'write', sort: 'delay', query: '', limit: PAGE,
   open: null, variant: 'timing', copied: new Set(), hold: false, threshold: 60, share: 10,
@@ -25,15 +25,19 @@ let state = fresh();
 
 const makeSource = (rows) => ({ rows, ...detectColumns(rows) });
 
+let loadRun = 0;
+
 async function loadFiles(files) {
+  const run = ++loadRun;
   showError('');
   const sources = [];
   for (const file of files) {
     try {
       sources.push(makeSource(await readTable(await file.arrayBuffer())));
     } catch (e) {
-      return showError(`${file.name}: ${e.message}`);
+      return run === loadRun && showError(`${file.name}: ${e.message}`);
     }
+    if (run !== loadRun) return; // пока читали, выбрали другой файл
   }
   start(sources);
 }
@@ -44,7 +48,6 @@ function start(sources, { isDemo = false } = {}) {
   }
   state = { ...fresh(), sources, isDemo, hold: !isDemo && Boolean(readSnapshot()?.control.length) };
   collect();
-  if (!isDemo) useFileDateIfOld();
   compute();
   $('start').hidden = true;
   $('result').hidden = false;
@@ -69,10 +72,12 @@ function collect() {
     return owner.get(id) === v.file;
   });
   Object.assign(state, { visits, skipped });
+  if (!state.isDemo && !state.todayManual) useFileDateIfOld();
 }
 
 // Старая выгрузка не должна превращать всю базу в «пропавших».
 function useFileDateIfOld() {
+  Object.assign(state, { today: null, staleNote: '' });
   const now = todayDay();
   const past = state.visits.map((v) => v.day).filter((d) => d <= now);
   if (!past.length) return;
@@ -88,7 +93,8 @@ function compute() {
   const fallbackInterval = state.fallbackWeeks ? state.fallbackWeeks * 7 : null;
   state.result = analyze(state.visits, { today, fallbackInterval });
   state.change = recentChange(state.visits, { today, fallbackInterval });
-  const { counts } = state.result.summary;
+  const { counts, hasMoney } = state.result.summary;
+  if (!hasMoney && state.sort === 'money') state.sort = 'delay';
   const filter = view.FILTERS.find((f) => f.id === state.filter);
   if (!filter.statuses.some((s) => counts[s])) {
     state.filter = view.FILTERS.find((f) => f.statuses.some((s) => counts[s]))?.id ?? 'write';
@@ -119,10 +125,12 @@ function showError(text) {
 
 // ---------- снимок списка ----------
 
+const isKeys = (a) => Array.isArray(a) && a.every((k) => typeof k === 'string');
+
 function readSnapshot() {
   try {
     const s = JSON.parse(localStorage.getItem(SNAPSHOT_KEY));
-    return Number.isInteger(s?.day) && Array.isArray(s.test) && Array.isArray(s.control) ? s : null;
+    return Number.isInteger(s?.day) && isKeys(s.test) && isKeys(s.control) ? s : null;
   } catch {
     return null;
   }
@@ -221,7 +229,11 @@ function renderCheck() {
   const snapshot = isDemo ? demoSnapshot() : readSnapshot();
   const { counts } = result.summary;
   const check = snapshot && result.today > snapshot.day ? compareGroups(snapshot, visits, result.today) : null;
-  $('tab-check').innerHTML = view.checkTab({ snapshot, check, hold, isDemo, toWrite: counts.due + counts.risk + counts.lost, canRemind: Boolean(botName) });
+  const keys = new Set(visits.map((v) => v.key));
+  const matched = snapshot ? [...snapshot.test, ...snapshot.control].filter((k) => keys.has(k)).length : 0;
+  $('tab-check').innerHTML = view.checkTab({
+    snapshot, check, hold, isDemo, matched, holdPercent: HOLD_PERCENT, toWrite: counts.due + counts.risk + counts.lost, canRemind: Boolean(botName),
+  });
 }
 
 function render() {
@@ -312,7 +324,16 @@ const CLICK = {
   remind: () => openBot('remind'),
 };
 
-document.addEventListener('click', (e) => {
+// После перерисовки через innerHTML фокус возвращается на тот же элемент.
+function keepFocus(draw) {
+  const a = document.activeElement;
+  const attr = ['open', 'filter', 'variant', 'role'].find((k) => a?.dataset?.[k] !== undefined);
+  const selector = a?.id ? `#${CSS.escape(a.id)}` : attr && `[data-${attr}="${CSS.escape(a.dataset[attr])}"]`;
+  draw();
+  if (selector && !a.isConnected) document.querySelector(selector)?.focus();
+}
+
+function onClick(e) {
   const el = e.target.closest('button');
   if (!el) return;
   const { tab, filter, open, variant, link } = el.dataset;
@@ -324,10 +345,13 @@ document.addEventListener('click', (e) => {
   else if (el.dataset.copy !== undefined) copyMessage(el.dataset.copy);
   else if (link) {
     // текст едет с собой в буфере: WhatsApp и звонок не принимают его одинаково
-    if ($('message') && !link.startsWith('tel:') && el.closest('.contacts')) copyMessage(state.open).then(() => openLink(link));
-    else openLink(link);
+    // ссылка открывается сразу: после await Safari может заблокировать окно
+    if ($('message') && !link.startsWith('tel:') && el.closest('.contacts')) copyMessage(state.open);
+    openLink(link);
   }
-});
+}
+
+document.addEventListener('click', (e) => keepFocus(() => onClick(e)));
 
 document.addEventListener('input', (e) => {
   if (e.target.id === 'query') { Object.assign(state, { query: e.target.value, open: null, limit: PAGE }); renderClients(); }
@@ -339,7 +363,7 @@ document.addEventListener('input', (e) => {
   }
 });
 
-document.addEventListener('change', (e) => {
+function onChange(e) {
   const { id, value, dataset } = e.target;
   if (id === 'file' && e.target.files.length) {
     loadFiles([...e.target.files]);
@@ -347,7 +371,7 @@ document.addEventListener('change', (e) => {
   } else if (id === 'sort') { state.sort = value; renderClients(); }
   else if (id === 'threshold') { state.threshold = +value; renderNumbers(); }
   else if (id === 'hold') { state.hold = e.target.checked; renderCheck(); }
-  else if (id === 'today') { state.today = value ? parseDate(value) : null; state.staleNote = ''; recompute(); }
+  else if (id === 'today') { Object.assign(state, { today: value ? parseDate(value) : null, staleNote: '', todayManual: Boolean(value) }); recompute(); }
   else if (id === 'fallback') { state.fallbackWeeks = Math.min(52, Math.max(0, Math.round(+value) || 0)); recompute(); }
   else if (dataset.role) {
     const shape = (s) => (s.header ?? []).join('|');
@@ -359,10 +383,13 @@ document.addEventListener('change', (e) => {
     }
     recompute();
   }
-});
+}
+
+document.addEventListener('change', (e) => keepFocus(() => onChange(e)));
 
 for (const type of ['dragover', 'drop']) {
   document.addEventListener(type, (e) => {
+    if (![...(e.dataTransfer?.types ?? [])].includes('Files')) return; // текст в поля тащить можно
     e.preventDefault();
     if (type === 'drop' && e.dataTransfer.files.length) loadFiles([...e.dataTransfer.files]);
   });

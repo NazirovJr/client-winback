@@ -158,7 +158,7 @@ test('numbersTab: карточка экранирована', () => noInjection(
 
 const group = (returned, total) => ({ returned, total });
 const snapshot = { day: TODAY - 30, test: Array(40).fill('a'), control: Array(40).fill('b') };
-const checkTab = (extra) => view.checkTab({ snapshot: null, check: null, hold: false, toWrite: 5, isDemo: false, canRemind: false, ...extra });
+const checkTab = (extra) => view.checkTab({ snapshot: null, check: null, hold: false, toWrite: 5, isDemo: false, canRemind: false, holdPercent: 15, ...extra });
 
 test('checkTab: до первого снимка сохранить можно, удалять и сравнивать нечего', () => {
   const html = checkTab();
@@ -216,4 +216,79 @@ test('settings: заголовки и значения колонок экран
   noInjection(settings({ source: source([[EVIL], ['Анна']], { client: 0 }) }));
   const value = settings({ source: source([['Клиент'], ['<b>"x"</b>']], { client: 0 }) });
   assert.ok(!value.includes('<b>'));
+});
+
+test('summaryBlock: нулевые части не выводятся, фразы остаются грамотными', () => {
+  const text = (counts) => view.summaryBlock({ summary: { clients: 10, counts: { ok: 0, due: 0, risk: 0, lost: 0, ...counts } } }, 'write').replace(/<[^>]+>/g, ' ');
+  const onlyDue = text({ ok: 5, due: 2 });
+  assert.match(onlyDue, /2 пора прийти\./);
+  assert.ok(!/ 0 |Ещё/.test(onlyDue), onlyDue);
+  const onlyRisk = text({ ok: 5, risk: 1, lost: 3 });
+  assert.match(onlyRisk, /1 уже задерживается\. Ещё 3 не приходят/);
+  assert.ok(!onlyRisk.includes('пора прийти'));
+  const none = text({ ok: 10 });
+  assert.match(none, /Никто не выбился из графика\./);
+  assert.ok(!none.includes('кроме'));
+  assert.match(text({ ok: 5, lost: 5 }), /кроме тех, кто уже пропал: 5\./);
+});
+
+test('numbersTab: достаточно новичков — доля вернувшихся и ориентир, а не заглушка', () => {
+  const r = result(Array.from({ length: 12 }, (_, i) => visitsOf(`Клиент ${i}`, i < 6 ? [200, 100] : [200])).flat());
+  const html = numbers(r);
+  assert.match(html, /из 12 клиентов вернулись/);
+  assert.match(html, /Boulevard/);
+  assert.ok(!html.includes('Пока мало новичков'));
+});
+
+test('numbersTab: если срок не меняет картину, так и сказано', () => {
+  const r = result(visitsOf('Анна', [100, 70, 40]), visitsOf('Вера', [90, 60, 10]));
+  const html = numbers(r, { compare: { unseen: 0, falseAlarm: 0 } });
+  assert.match(html, /даёт тот же результат/);
+  assert.ok(!html.includes('class="pair"'));
+});
+
+test('checkTab: клиентов из списка нет в файле — предупреждение вместо вывода', () => {
+  const check = { days: 30, test: group(0, 40), control: group(0, 40) };
+  const html = checkTab({ snapshot, check, matched: 0 });
+  assert.match(html, /не нашлись/);
+  assert.match(html, /колонки имени и телефона/);
+  assert.ok(!html.includes('<table'));
+  assert.ok(!html.includes('вернулось'));
+  const found = checkTab({ snapshot, check: { days: 30, test: group(20, 40), control: group(10, 40) }, matched: 5 });
+  assert.ok(!found.includes('не нашлись'));
+  assert.match(found, /<table/);
+});
+
+test('checkTab: доля группы сравнения берётся из параметра', () => {
+  assert.match(checkTab({ holdPercent: 20 }), /Не писать 20% списка/);
+  assert.ok(!checkTab({ holdPercent: 20 }).includes('15%'));
+});
+
+test('checkTab: есть снимок, но сверки нет — просьба загрузить свежую выгрузку', () => {
+  const html = checkTab({ snapshot, check: null });
+  assert.match(html, /Загрузите сюда свежую выгрузку/);
+  assert.match(html, /Запомнить новый список/);
+  assert.match(html, /id="forget-list"/);
+  assert.ok(!html.includes('<table'));
+});
+
+test('settings: заданный срок остаётся в поле, даже если базовый посчитан', () => {
+  const html = settings({ baseInterval: 30, fallbackWeeks: 6 });
+  assert.match(html, /id="fallback"[^>]*value="6"/);
+});
+
+test('clientRow: номер, из которого нельзя собрать ссылку, не даёт кнопок связи', () => {
+  const html = view.clientRow(client([100, 70, 40], { phone: '123' }), opened);
+  assert.ok(!html.includes('data-link'));
+  assert.ok(!html.includes('class="contacts"'));
+});
+
+test('clientRow: ключ клиента с кавычкой экранирован в data-open и data-copy', () => {
+  const c = { ...client([100, 70, 40]), key: EVIL };
+  const html = view.clientRow(c, opened);
+  const escaped = view.esc(EVIL);
+  assert.ok(html.includes(`data-open="${escaped}"`));
+  assert.ok(html.includes(`data-copy="${escaped}"`));
+  assert.ok(!html.includes(`data-open="${EVIL}"`));
+  assert.ok(!html.includes('<img'));
 });

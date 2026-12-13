@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <!-- connect-src 'none': страница технически не может отправить загруженный файл -->
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://telegram.org; style-src 'self'; img-src 'self' data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+  <!-- connect-src 'none' и form-action 'none': со страницы нельзя отправить запрос (fetch, XHR) и форму -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://telegram.org/js/telegram-web-app.js; style-src 'self'; img-src 'self' data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
   <meta name="color-scheme" content="light dark">
   <title>Кто пропал: каким клиентам пора написать</title>
   <meta name="description" content="Загрузите выгрузку визитов и увидите, кто из клиентов нарушил свой обычный ритм. Файл остаётся на вашем устройстве.">
