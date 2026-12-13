@@ -4,7 +4,3 @@ node_modules/
 .env*
 !.env.example
 data/
-# личные заметки и черновики, в публичный репозиторий не идут
-reports/
-research_notes/
-submission/

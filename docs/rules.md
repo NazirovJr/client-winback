@@ -45,7 +45,7 @@
 | Где | Что делает |
 |---|---|
 | `.githooks/pre-commit` | ищет в коммите токены, `.env` и таблицы с выгрузками, потом запускает тесты; при ошибке коммит не создаётся |
-| `.github/workflows/test.yml` | то же самое на Linux после каждой отправки |
+| `.github/workflows/test.yml` | то же самое на Linux при отправке в `main` и в pull request |
 
 Хук включается один раз после клонирования: `git config core.hooksPath .githooks`.
 
