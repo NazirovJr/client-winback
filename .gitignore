@@ -1,7 +1,8 @@
 .claude/
 .serena/
 node_modules/
-.env
+.env*
+!.env.example
 data/
 # личные заметки и черновики, в публичный репозиторий не идут
 reports/

@@ -1,0 +1,2 @@
+#!/bin/sh
+node .githooks/check.mjs && node --test --test-reporter=dot
