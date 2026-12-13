@@ -6,6 +6,7 @@ const AUTHOR_URL = 'https://t.me/svpanov_bot?start=kto_propal';
 const REMIND_DAYS = 30;
 const RETRY_MS = 10 * 60 * 1000;
 const STEPS = [5, 10, 20];
+const QUICK_MAX = 5000;
 
 export const COMMANDS = [
   { command: 'start', description: 'Начать' },
@@ -43,8 +44,9 @@ const clientsWord = (n) => (Number.isInteger(n) ? plural(n, ['клиент', 'к
 // «2,5 тыс», «3 т.р.», «3к»: число в тысячах.
 const THOUSANDS = /^\s*(?:тыс[а-яё]*|т\.\s*р|к|k)(?![a-zа-яё])/i;
 
+// Пробел разделяет тысячи, только если после него ровно три цифры: «40 12» — это 40, а не 4012.
 function parseNumber(text, thousands = false) {
-  const m = text.match(/\d[\d\s  ]*(?:[.,]\d+)?/);
+  const m = text.match(/\d{1,3}(?:[ \u00a0\u202f\u2009]\d{3})+(?!\d)(?:[.,]\d+)?|\d+(?:[.,]\d+)*/);
   let v = m ? parseAmount(m[0]) : null;
   if (v !== null && thousands && THOUSANDS.test(text.slice(m.index + m[0].length))) v *= 1000;
   return v !== null && /(^|\s)[-−–]\s*\d/.test(text) ? -v : v;
@@ -70,9 +72,11 @@ const HOW_TEXT = [
   'Чего мы не обещаем: что клиент вернётся после сообщения. Деньги считаем только как сценарий на ваших цифрах, не как прогноз.',
 ].join('\n');
 
-export function createHandlers({ api, webAppUrl, botUsername, reminders, now = () => new Date(), log = console.error }) {
+export function createHandlers({ api, webAppUrl, botUsername, reminders, now = () => new Date(), log = console.error, signal }) {
   const webOk = isHttps(webAppUrl);
   const quick = new Map(); // chatId -> { step, answers }
+  // Ответы людям не ждут долгого 429: иначе один, кто шлёт сообщения пачкой, задержит ответы всем.
+  const call = (method, params) => api.call(method, params, { maxWaitMs: 2000 });
 
   const web = (text, demo) => (webOk ? { text, web_app: { url: appLink(webAppUrl, botUsername, demo) } } : null);
   const cb = (text, data) => ({ text, callback_data: data });
@@ -81,7 +85,7 @@ export function createHandlers({ api, webAppUrl, botUsername, reminders, now = (
   const author = () => url('Инструменты Семёна Панова', AUTHOR_URL);
 
   const send = (chatId, text, reply_markup) =>
-    api.call('sendMessage', { chat_id: chatId, text, link_preview_options: { is_disabled: true }, ...(reply_markup && { reply_markup }) });
+    call('sendMessage', { chat_id: chatId, text, link_preview_options: { is_disabled: true }, ...(reply_markup && { reply_markup }) });
 
   const menu = () => keyboard(
     [web('Проверить свою базу')],
@@ -139,6 +143,8 @@ export function createHandlers({ api, webAppUrl, botUsername, reminders, now = (
   }
 
   function startQuick(chatId) {
+    quick.delete(chatId);
+    if (quick.size >= QUICK_MAX) quick.delete(quick.keys().next().value); // брошенные расчёты не копятся
     quick.set(chatId, { step: 0, answers: {} });
     return send(chatId, `Быстрый расчёт: четыре вопроса, отвечайте цифрами. Остановить можно командой /cancel.\n\n${ask(0)}`);
   }
@@ -165,7 +171,7 @@ export function createHandlers({ api, webAppUrl, botUsername, reminders, now = (
     if (!valid) return 'Кнопка устарела, посчитайте заново';
     const { text, markup } = quickView(a, pp);
     try {
-      await api.call('editMessageText', { chat_id: cq.message.chat.id, message_id: cq.message.message_id, text, reply_markup: markup });
+      await call('editMessageText', { chat_id: cq.message.chat.id, message_id: cq.message.message_id, text, reply_markup: markup });
     } catch (err) {
       if (!/not modified/i.test(err.message)) throw err;
     }
@@ -201,6 +207,7 @@ export function createHandlers({ api, webAppUrl, botUsername, reminders, now = (
     try {
       const t = now().getTime();
       for (const { chatId } of reminders.due(t)) {
+        if (signal?.aborted) break;
         try {
           await send(chatId, `Прошло ${REMIND_DAYS} дней. Выгрузите визиты заново и откройте проверку: увидите, кто вернулся.`, keyboard([web('Открыть проверку')]));
         } catch (err) {
@@ -226,7 +233,7 @@ export function createHandlers({ api, webAppUrl, botUsername, reminders, now = (
   async function deleteFile(cq) {
     const id = Number(cq.data.slice(4));
     try {
-      await api.call('deleteMessage', { chat_id: cq.message.chat.id, message_id: id });
+      await call('deleteMessage', { chat_id: cq.message.chat.id, message_id: id });
       return 'Файл удалён';
     } catch {
       await send(cq.message.chat.id, 'Не получилось удалить файл. Удалите его вручную: нажмите на сообщение и выберите «Удалить».');
@@ -284,7 +291,7 @@ export function createHandlers({ api, webAppUrl, botUsername, reminders, now = (
         else if (data === 'remind') await remind(chatId);
       }
     } finally {
-      await api.call('answerCallbackQuery', { callback_query_id: cq.id, ...(answer && { text: answer }) }).catch((err) => log(`answerCallbackQuery: ${err.message}`));
+      await call('answerCallbackQuery', { callback_query_id: cq.id, ...(answer && { text: answer }) }).catch((err) => log(`answerCallbackQuery: ${err.message}`));
     }
   }
 

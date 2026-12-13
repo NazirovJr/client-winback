@@ -18,7 +18,8 @@ export class TelegramError extends Error {
 export function createApi({ token, root = 'https://api.telegram.org', fetchImpl = globalThis.fetch, sleepImpl = sleep }) {
   const scrub = (s) => String(s).split(token).join('***');
 
-  async function call(method, params = {}, { signal, timeoutMs = 30000 } = {}) {
+  // maxWaitMs: дольше этого при 429 не ждём, а сразу отдаём ошибку.
+  async function call(method, params = {}, { signal, timeoutMs = 30000, maxWaitMs = 60000 } = {}) {
     for (let attempt = 0; ; attempt++) {
       let res;
       try {
@@ -37,8 +38,9 @@ export function createApi({ token, root = 'https://api.telegram.org', fetchImpl 
       if (data?.ok) return data.result;
       const retryAfter = Number(data?.parameters?.retry_after) || 0;
       const code = Number(data?.error_code) || res.status;
-      if (code === 429 && attempt < 2) {
-        await sleepImpl(Math.min(Math.max(retryAfter, 1), 60) * 1000, signal);
+      const wait = Math.min(Math.max(retryAfter, 1), 60) * 1000;
+      if (code === 429 && attempt < 2 && wait <= maxWaitMs) {
+        await sleepImpl(wait, signal);
         continue;
       }
       throw new TelegramError(scrub(data?.description ?? `HTTP ${res.status}`), { code, retryAfter });
