@@ -4,7 +4,7 @@ import {
 } from '../src/core.js';
 import { readTable } from '../src/files.js';
 import { demoRows } from '../src/demo.js';
-import { cardText, encodeCounts } from '../src/share.js';
+import { cardText, encodeCounts, toTsv } from '../src/share.js';
 import * as view from './view.js';
 import { initTelegram, showBack, haptic, openLink, openBot, botName, wantsDemo } from './telegram.js';
 
@@ -112,6 +112,7 @@ function toStart() {
 }
 
 function showError(text) {
+  if (text && $('start').hidden) return toast(text);
   $('start-error').textContent = text;
   $('start-error').hidden = !text;
 }
@@ -251,7 +252,7 @@ function toast(text) {
   $('toast').textContent = text;
   $('toast').classList.add('on');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => $('toast').classList.remove('on'), 2600);
+  toastTimer = setTimeout(() => $('toast').classList.remove('on'), Math.max(2600, text.length * 60));
 }
 
 async function copy(text, done) {
@@ -283,7 +284,7 @@ function copyList() {
   const snapshot = state.isDemo ? null : readSnapshot();
   const list = visibleClients().filter((c) => !isHeld(c, snapshot));
   const rows = list.map((c) => [c.name, c.phone, c.service, formatDay(c.last), c.daysSince, c.interval ?? '']);
-  copy([head, ...rows].map((r) => r.join('\t')).join('\n'), `Скопировано строк: ${list.length}. Вставьте в Excel или заметки.`);
+  copy(toTsv([head, ...rows]), `Скопировано строк: ${list.length}. Вставьте в Excel или заметки.`);
 }
 
 function saveList() {
@@ -340,8 +341,10 @@ document.addEventListener('input', (e) => {
 
 document.addEventListener('change', (e) => {
   const { id, value, dataset } = e.target;
-  if (id === 'file' && e.target.files.length) loadFiles([...e.target.files]);
-  else if (id === 'sort') { state.sort = value; renderClients(); }
+  if (id === 'file' && e.target.files.length) {
+    loadFiles([...e.target.files]);
+    e.target.value = ''; // иначе повторный выбор того же файла не сработает
+  } else if (id === 'sort') { state.sort = value; renderClients(); }
   else if (id === 'threshold') { state.threshold = +value; renderNumbers(); }
   else if (id === 'hold') { state.hold = e.target.checked; renderCheck(); }
   else if (id === 'today') { state.today = value ? parseDate(value) : null; state.staleNote = ''; recompute(); }

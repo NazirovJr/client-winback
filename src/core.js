@@ -74,9 +74,22 @@ export function parseAmount(value) {
   if (typeof value === 'number') return Number.isFinite(value) ? value : null;
   let s = String(value ?? '').replace(/[\s  ]/g, '').replace(/(руб\.?|р\.|₽|rub|сом\.?|смн|\$|€)/gi, '');
   if (!/^-?\d[\d.,]*$/.test(s)) return null;
-  if (s.includes(',') && s.includes('.')) s = s.replace(/,/g, '');
-  else if (/,\d{3}$/.test(s) && !/,\d{3},/.test(s) && s.split(',').length > 2) s = s.replace(/,/g, '');
-  else s = s.replace(',', '.');
+  const sign = s[0] === '-' ? '-' : '';
+  s = s.replace(/^-/, '');
+  const last = Math.max(s.lastIndexOf(','), s.lastIndexOf('.'));
+  const head = s.slice(0, last);
+  const tail = s.slice(last + 1);
+  const groups = (sep) => new RegExp(`^[1-9]\\d{0,2}(\\${sep}\\d{3})+$`).test(s);
+  if (/[.,]/.test(head)) {
+    // Разделители разные: последний десятичный. Одинаковые: это тысячи.
+    if (head.includes(s[last] === ',' ? '.' : ',')) s = head.replace(/[.,]/g, '') + '.' + tail;
+    else if (groups(s[last])) s = s.replace(/[.,]/g, '');
+    else return null;
+  } else if (last >= 0) {
+    // «2,400» — это тысячи: сумм с тремя знаками после запятой не бывает.
+    s = groups(s[last]) ? s.replace(/[.,]/g, '') : s.replace(',', '.');
+  }
+  s = sign + s;
   const n = Number(s);
   return Number.isFinite(n) ? n : null;
 }
@@ -262,7 +275,9 @@ export function analyze(allVisits, { today = todayDay(), fallbackInterval = null
   const baseInterval = own.length >= 5 ? Math.round(median(own)) : fallbackInterval;
   const byService = new Map();
   for (const c of clients) {
-    if (c.interval && c.service) byService.set(c.service, [...(byService.get(c.service) ?? []), c.interval]);
+    if (!c.interval || !c.service) continue;
+    if (byService.has(c.service)) byService.get(c.service).push(c.interval);
+    else byService.set(c.service, [c.interval]);
   }
   const counts = { ok: 0, due: 0, risk: 0, lost: 0, booked: 0, unknown: 0 };
   const money = { ok: 0, due: 0, risk: 0, lost: 0, booked: 0, unknown: 0 };
@@ -289,7 +304,12 @@ export function analyze(allVisits, { today = todayDay(), fallbackInterval = null
   const windowDays = Math.max(90, (baseInterval || 0) * 2);
   const eligible = clients.filter((c) => today - c.first >= windowDays);
   const returned = eligible.filter((c) => c.second !== null && c.second - c.first <= windowDays);
-  const allDays = clients.flatMap((c) => [c.first, c.last]);
+  let from = null;
+  let to = null;
+  for (const c of clients) {
+    if (from === null || c.first < from) from = c.first;
+    if (to === null || c.last > to) to = c.last;
+  }
 
   return {
     today,
@@ -297,8 +317,8 @@ export function analyze(allVisits, { today = todayDay(), fallbackInterval = null
     summary: {
       clients: clients.length,
       visits: clients.reduce((s, c) => s + c.visits, 0),
-      from: clients.length ? Math.min(...allDays) : null,
-      to: clients.length ? Math.max(...allDays) : null,
+      from,
+      to,
       counts,
       money,
       hasMoney: clients.some((c) => c.avgCheck),
@@ -370,7 +390,8 @@ export function compareThreshold(clients, days) {
 // Движение за период: кто пропал и кто из опаздывавших пришёл. null — история короче четырёх периодов.
 export function recentChange(visits, { today, fallbackInterval = null, period = 30 }) {
   const before = visits.filter((v) => v.day <= today - period);
-  if (!before.length || today - Math.min(...before.map((v) => v.day)) < period * 4) return null;
+  const earliest = before.reduce((m, v) => Math.min(m, v.day), Infinity);
+  if (!before.length || today - earliest < period * 4) return null;
   const then = analyze(before, { today: today - period, fallbackInterval });
   const now = new Map(analyze(visits, { today, fallbackInterval }).clients.map((c) => [c.key, c]));
   return {
@@ -408,11 +429,16 @@ export function everyPhrase(days) {
   return n === 1 ? `раз в ${accusative}` : `раз в ${n} ${plural(n, forms)}`;
 }
 
+// Имена, которые по окончанию похожи на фамилии.
+const NAMES = new Set(('марина ирина екатерина алина полина кристина христина ева лев константин валентин валентина карина галина арина нина дина регина '
+  + 'ангелина альбина сабина эвелина антонина мадина амина зарина янина фаина альвина элина каролина аделина каталина жасмина розалина эльвина алевтина '
+  + 'дарина рина катерина александрина георгина вениамин мартин демьян лукьян севастьян ян марко данко').split(' '));
+
 const SURNAME = /(ов|ова|ев|ева|ёв|ёва|ин|ина|ын|ына|ский|ская|цкий|цкая|ко|ян|дзе|швили|ук|юк|ич|вна|чна|оглы|кызы|зода)$/i;
 
 export function firstName(full) {
   const words = full.replace(/[^\p{L}\s-]/gu, ' ').split(/\s+/).filter((w) => w.length > 1);
-  return words.find((w) => !SURNAME.test(w)) || words[0] || full.trim();
+  return words.find((w) => !SURNAME.test(w) || NAMES.has(w.toLowerCase().replace(/ё/g, 'е'))) || words[0] || full.trim();
 }
 
 export function messages(client) {

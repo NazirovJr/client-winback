@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { encodeCounts, decodeCounts, bar, cardText } from '../src/share.js';
+import { encodeCounts, decodeCounts, bar, cardText, toTsv } from '../src/share.js';
 
 const counts = { ok: 60, due: 18, risk: 14, lost: 63, booked: 5, unknown: 0 };
 
@@ -26,4 +26,13 @@ test('cardText: итог и только непустые группы', () => {
   const text = cardText(counts);
   assert.ok(text.startsWith('Кто пропал: 160 клиентов'));
   assert.ok(!text.includes('мало данных'));
+});
+
+test('toTsv: пробельные символы в ячейке становятся пробелом', () => {
+  assert.equal(toTsv([['а\tб', 'в\r\nг', 5, null]]), 'а б\tв г\t5\t');
+});
+
+test('toTsv: формулы получают апостроф, телефоны и числа нет', () => {
+  const row = ['=1+1', '@SUM(A1)', '+cmd', '-cmd', '+7 999 123-45-67', '+7(999)1234567', '-500', '- 5', 'Анна-Мария', "-5+cmd|' /C calc'!A0"];
+  assert.deepEqual(toTsv([row]).split('\t'), ["'=1+1", "'@SUM(A1)", "'+cmd", "'-cmd", '+7 999 123-45-67', '+7(999)1234567', '-500', '- 5', 'Анна-Мария', "'-5+cmd|' /C calc'!A0"]);
 });

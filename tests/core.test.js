@@ -40,6 +40,17 @@ test('parseAmount', () => {
   assert.equal(parseAmount('1 900,50 руб.'), 1900.5);
   assert.equal(parseAmount('2,400.00'), 2400);
   assert.equal(parseAmount('2400'), 2400);
+  assert.equal(parseAmount('1.234,56'), 1234.56);
+  assert.equal(parseAmount('2,400'), 2400);
+  assert.equal(parseAmount('2.400'), 2400);
+  assert.equal(parseAmount('1.234.567'), 1234567);
+  assert.equal(parseAmount('1,234,567.5'), 1234567.5);
+  assert.equal(parseAmount('2400.125'), 2400.125);
+  assert.equal(parseAmount('0.125'), 0.125);
+  assert.equal(parseAmount('12 500 ₽'), 12500);
+  assert.equal(parseAmount('-500'), -500);
+  assert.equal(parseAmount('-2,400'), -2400);
+  assert.equal(parseAmount('1.2.3'), null);
   assert.equal(parseAmount('бесплатно'), null);
   assert.equal(parseAmount(''), null);
 });
@@ -250,4 +261,26 @@ test('analyze: новичку подбираем срок его услуги, �
   assert.equal(summary.baseInterval, 20);
   assert.deepEqual([by['Новая'].interval, by['Новая'].intervalSource, by['Новая'].status], [90, 'service', STATUS.ok]);
   assert.deepEqual([by['Иная'].interval, by['Иная'].intervalSource, by['Иная'].status], [20, 'base', STATUS.lost]);
+});
+
+test('firstName: имена, похожие на фамилии', () => {
+  for (const n of ['Марина', 'Ирина', 'Екатерина', 'Алина', 'Полина', 'Кристина', 'Ева', 'Лев', 'Константин', 'Валентин', 'Карина', 'Ян', 'Демьян', 'Вениамин', 'Мартин']) {
+    assert.equal(firstName(`Иванова ${n}`), n);
+    assert.equal(firstName(`${n} Иванова`), n);
+    assert.equal(firstName(`Петров ${n} Сергеевич`), n);
+  }
+  assert.equal(firstName('Ёлкина Алина'), 'Алина');
+});
+
+test('analyze и recentChange переживают сотни тысяч визитов', () => {
+  const visits = [];
+  for (let i = 0; i < 70000; i++) {
+    for (const ago of [400, 300, 100 + (i % 50)]) visits.push({ key: `c${i}`, name: `Клиент ${i}`, day: TODAY - ago, service: `s${i % 5}` });
+    if (i < 20000) visits.push({ key: `c${i}`, name: `Клиент ${i}`, day: TODAY - 10 - (i % 5), service: `s${i % 5}` });
+  }
+  assert.ok(visits.length > 200000);
+  const r = analyze(visits, { today: TODAY });
+  assert.equal(r.summary.clients, 70000);
+  assert.equal(r.summary.from, TODAY - 400);
+  assert.ok(recentChange(visits, { today: TODAY }));
 });

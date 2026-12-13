@@ -43,3 +43,12 @@ export function cardText(counts) {
   const lines = ORDER.filter((k) => counts[k] > 0).map((k) => `${GROUPS[k].icon} ${counts[k]} — ${GROUPS[k].label}`);
   return [`Кто пропал: ${total} ${plural(total, ['клиент', 'клиента', 'клиентов'])}`, bar(counts), '', ...lines].join('\n');
 }
+
+// Таблица для вставки в Excel: ячейки в одну строку, значения, похожие на формулу, с апострофом (имя вводит сам клиент).
+const FORMULA = /^[=@]|^[+-](?![\d\s().,-]*$)/;
+export const toTsv = (rows) => rows
+  .map((r) => r.map((v) => {
+    const s = String(v ?? '').replace(/\s+/g, ' ').trim();
+    return FORMULA.test(s) ? `'${s}` : s;
+  }).join('\t'))
+  .join('\n');

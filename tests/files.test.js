@@ -104,3 +104,10 @@ test('readTable: CSV, XLSX и отказ для старого .xls', async () =
   assert.equal(xlsx[0][0], 'Клиент');
   await assert.rejects(readTable(new Uint8Array([0xd0, 0xcf, 0x11, 0xe0, 0, 0, 0, 0]).buffer), /\.xls/);
 });
+
+test('readXlsx: длинные числа не теряют цифр, несуществующий символ не роняет разбор', async () => {
+  const rows = await readXlsx(zip(book([{ name: 'Визиты', file: 'sheet1.xml', rows:
+    '<row r="1"><c r="A1"><v>89991234567123</v></c><c r="B1" t="inlineStr"><is><t>a&#x110000;b&#1087;</t></is></c></row>' }])));
+  assert.equal(rows[0][0], '89991234567123');
+  assert.equal(rows[0][1], 'a\ufffdbп');
+});

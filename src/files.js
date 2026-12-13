@@ -38,8 +38,9 @@ async function readEntry(bytes, entry) {
 // ---------- xml ----------
 
 const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+const codePoint = (n) => (n <= 0x10ffff ? String.fromCodePoint(n) : '\ufffd');
 const decodeXml = (s) => s.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos);/gi, (_, e) => (
-  e[0] === '#' ? String.fromCodePoint(e[1].toLowerCase() === 'x' ? parseInt(e.slice(2), 16) : +e.slice(1)) : ENTITIES[e.toLowerCase()]
+  e[0] === '#' ? codePoint(e[1].toLowerCase() === 'x' ? parseInt(e.slice(2), 16) : +e.slice(1)) : ENTITIES[e.toLowerCase()]
 ));
 const attr = (tag, name) => tag.match(new RegExp(`(?:^|\\s)${name}="([^"]*)"`))?.[1];
 const elements = (xml, tag) => [...xml.matchAll(new RegExp(`<${tag}\\b([^>]*?)(?:/>|>([\\s\\S]*?)</${tag}>)`, 'g'))]
@@ -117,7 +118,7 @@ export async function readXlsx(buffer) {
       else if (type === 'str' || type === 'e' || type === 'd' || type === 'b') value = decodeXml(raw);
       else {
         const n = Number(raw);
-        value = isDate[+(attr(c.attrs, 's') ?? -1)] && n >= 1 ? serialToDate(n, date1904) : String(+n.toPrecision(12));
+        value = isDate[+(attr(c.attrs, 's') ?? -1)] && n >= 1 ? serialToDate(n, date1904) : String(+n.toPrecision(15));
       }
       cells[col] = value.trim();
     }

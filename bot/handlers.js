@@ -40,9 +40,13 @@ const pct = (rate) => fmt(Math.round(rate * 1000) / 10);
 const money = (n) => `${fmt(Math.round(n / (n >= 1000 ? 100 : 10)) * (n >= 1000 ? 100 : 10))} ₽`;
 const clientsWord = (n) => (Number.isInteger(n) ? plural(n, ['клиент', 'клиента', 'клиентов']) : 'клиента');
 
-function parseNumber(text) {
+// «2,5 тыс», «3 т.р.», «3к»: число в тысячах.
+const THOUSANDS = /^\s*(?:тыс[а-яё]*|т\.\s*р|к|k)(?![a-zа-яё])/i;
+
+function parseNumber(text, thousands = false) {
   const m = text.match(/\d[\d\s  ]*(?:[.,]\d+)?/);
-  const v = m ? parseAmount(m[0]) : null;
+  let v = m ? parseAmount(m[0]) : null;
+  if (v !== null && thousands && THOUSANDS.test(text.slice(m.index + m[0].length))) v *= 1000;
   return v !== null && /(^|\s)[-−–]\s*\d/.test(text) ? -v : v;
 }
 
@@ -142,7 +146,7 @@ export function createHandlers({ api, webAppUrl, botUsername, reminders, now = (
   async function quickAnswer(chatId, text) {
     const st = quick.get(chatId);
     const q = QUESTIONS[st.step];
-    let v = parseNumber(text);
+    let v = parseNumber(text, q.key === 'avgCheck');
     if (v !== null) v = q.int ? Math.round(v) : Math.round(v * 10) / 10;
     const err = checkAnswer(q, v, st.answers);
     if (err) return send(chatId, `${err}\n\n${ask(st.step)}`);
@@ -190,17 +194,28 @@ export function createHandlers({ api, webAppUrl, botUsername, reminders, now = (
     return send(chatId, `Напомню ${formatDay(todayDay(new Date(at)))}, через ${REMIND_DAYS} дней. Тогда выгрузите визиты заново и откройте проверку: увидите, кто вернулся.`);
   }
 
+  let reminding = false;
   async function runReminders() {
-    const t = now().getTime();
-    for (const { chatId } of reminders.due(t)) {
-      try {
-        await send(chatId, `Прошло ${REMIND_DAYS} дней. Выгрузите визиты заново и откройте проверку: увидите, кто вернулся.`, keyboard([web('Открыть проверку')]));
-        reminders.remove(chatId);
-      } catch (err) {
-        if (err.code === 403 || err.code === 400) reminders.remove(chatId);
-        else reminders.add(chatId, t + RETRY_MS);
-        log(`Напоминание для чата ${chatId}: ${err.message}`);
+    if (reminding) return;
+    reminding = true;
+    try {
+      const t = now().getTime();
+      for (const { chatId } of reminders.due(t)) {
+        try {
+          await send(chatId, `Прошло ${REMIND_DAYS} дней. Выгрузите визиты заново и откройте проверку: увидите, кто вернулся.`, keyboard([web('Открыть проверку')]));
+        } catch (err) {
+          log(`Напоминание для чата ${chatId}: ${err.message}`);
+          try {
+            if (err.code === 403 || err.code === 400) reminders.remove(chatId);
+            else reminders.add(chatId, t + RETRY_MS);
+          } catch (e) { log(`Напоминание для чата ${chatId}, запись: ${e.message}`); }
+          continue;
+        }
+        // Уже отправлено: сбой записи не должен приводить к повторной отправке
+        try { reminders.remove(chatId); } catch (e) { log(`Напоминание для чата ${chatId}, запись: ${e.message}`); }
       }
+    } finally {
+      reminding = false;
     }
   }
 

@@ -240,6 +240,54 @@ test('напоминание: постановка, срабатывание, п
   assert.equal(flaky.reminders.get(7), flaky.state.time.getTime() + 10 * 60 * 1000);
 });
 
+test('напоминания: пока проход идёт, новый ничего не отправляет', async () => {
+  const t = setup();
+  t.reminders.add(7, 1);
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const orig = t.api.call;
+  t.api.call = async (m, p) => { if (m === 'sendMessage') await gate; return orig(m, p); };
+  const first = t.h.runReminders();
+  await t.h.runReminders();
+  release();
+  await first;
+  assert.equal(t.sent().length, 1);
+  t.reminders.add(7, 1);
+  await t.h.runReminders();
+  assert.equal(t.sent().length, 2);
+});
+
+test('напоминания: сбой записи после отправки не повторяет отправку и не мешает остальным', async () => {
+  const t = setup();
+  const logs = [];
+  const real = t.reminders;
+  real.add(1, 1); real.add(2, 1);
+  const flaky = { ...real, due: real.due, remove(id) { real.remove(id); if (id === 1) throw new Error('disk full'); } };
+  const h = createHandlers({ api: t.api, webAppUrl: WEB, botUsername: 'testbot', reminders: flaky, now: () => t.state.time, log: (m) => logs.push(m) });
+  await h.runReminders();
+  assert.deepEqual(t.sent().map((c) => c.params.chat_id), [1, 2]);
+  assert.ok(logs.some((m) => /disk full/.test(m)));
+  await h.runReminders();
+  assert.equal(t.sent().length, 2);
+});
+
+test('напоминания: add с ошибкой записи откатывается', () => {
+  const dir = tmp();
+  const file = path.join(dir, 'r.json');
+  fs.mkdirSync(`${file}.${process.pid}.tmp`); // запись временного файла упадёт
+  const r = createReminders(file);
+  assert.throws(() => r.add(7, 5));
+  assert.equal(r.get(7), null);
+});
+
+test('быстрый расчёт: «2,5 тыс», «3к», «т.р.» в чеке дают тысячи, «3 клиента» это 3', async () => {
+  for (const [answer, check] of [['2,5 тыс', 2500], ['3к', 3000], ['3 тысячи', 3000], ['2 т.р.', 2000], ['3k', 3000], ['3 клиента', 3]]) {
+    const t = setup();
+    await quickRun(t, ['40', '12', answer, '6']);
+    assert.ok(t.buttons(t.last()).some((b) => b.callback_data === `q:5:40:12:${check}:6`), answer);
+  }
+});
+
 test('хранилище напоминаний: битый файл, один чат — одно напоминание, нет временных файлов', () => {
   const dir = tmp();
   const file = path.join(dir, 'data', 'r.json');
@@ -360,6 +408,29 @@ test('polling: сдвигает offset, переживает сбой с пау�
   assert.equal(params[3].offset, 7);
   assert.deepEqual(params[0].allowed_updates, ['message', 'callback_query']);
   assert.ok(params[0].timeout >= 25 && params[0].timeout <= 30);
+});
+
+test('polling: при остановке подтверждает последний offset одним коротким запросом', async () => {
+  const stop = new AbortController();
+  const calls = [];
+  const api = {
+    async call(method, p, opts) {
+      calls.push({ p, opts });
+      if (calls.length === 1) return [{ update_id: 5 }, { update_id: 6 }];
+      throw new Error('сеть');
+    },
+  };
+  const handled = [];
+  await poll({ api, signal: stop.signal, onUpdate: async (u) => { handled.push(u.update_id); stop.abort(); }, log: () => {} });
+  assert.deepEqual(handled, [5]);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[1].p, { offset: 6, timeout: 0, limit: 1 });
+  assert.equal(calls[1].opts.timeoutMs, 3000);
+
+  const idle = new AbortController();
+  const n = [];
+  await poll({ api: { async call(m, p) { n.push(p); idle.abort(); return []; } }, signal: idle.signal, onUpdate() {}, log: () => {} });
+  assert.equal(n.length, 1);
 });
 
 // ---------- сервер ----------
@@ -503,4 +574,74 @@ test('main.js без BOT_TOKEN: понятная ошибка и код 1', asyn
   const code = await new Promise((r) => child.once('exit', r));
   assert.equal(code, 1);
   assert.match(err, /Не задан BOT_TOKEN/);
+});
+
+// имитация Bot API, где getMe отвечает по сценарию; возвращает { fake, calls, url }
+async function fakeTelegram(getMeReplies, token) {
+  const calls = [];
+  const fake = http.createServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      const method = req.url.split('/').pop();
+      calls.push({ method, url: req.url, at: Date.now() });
+      res.setHeader('content-type', 'application/json');
+      if (method === 'getMe') {
+        const code = getMeReplies[Math.min(calls.filter((c) => c.method === 'getMe').length, getMeReplies.length) - 1];
+        res.statusCode = code;
+        return res.end(JSON.stringify(code === 200 ? { ok: true, result: { id: 1, is_bot: true, username: 'e2e_bot' } } : { ok: false, error_code: code, description: 'x' }));
+      }
+      res.end(JSON.stringify({ ok: true, result: method === 'getUpdates' ? [] : true }));
+    });
+  });
+  await new Promise((r) => fake.listen(0, '127.0.0.1', r));
+  const close = () => { fake.close(); fake.closeAllConnections(); };
+  return { calls, close, root: `http://127.0.0.1:${fake.address().port}` };
+}
+
+const runMain = (env) => {
+  const dir = tmp();
+  return spawn(process.execPath, [path.join(ROOT, 'bot', 'main.js')], {
+    cwd: dir, stdio: 'ignore',
+    env: { ...process.env, PORT: '0', REMINDERS_FILE: path.join(dir, 'r.json'), ...env },
+  });
+};
+
+test('main.js: getMe при 502 повторяется, токен с пробелами по краям очищается', async () => {
+  const f = await fakeTelegram([502, 200]);
+  const child = runMain({ BOT_TOKEN: ' 555:TOKEN\n', TELEGRAM_API_ROOT: f.root });
+  const exited = new Promise((r) => child.once('exit', r));
+  try {
+    const deadline = Date.now() + 10000;
+    while (!f.calls.some((c) => c.method === 'setMyCommands') && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+    const me = f.calls.filter((c) => c.method === 'getMe');
+    assert.equal(me.length, 2);
+    assert.ok(me[1].at - me[0].at >= 900);
+    assert.ok(me.every((c) => c.url === '/bot555:TOKEN/getMe'));
+    assert.equal(child.exitCode, null);
+  } finally {
+    child.kill();
+    await exited;
+    f.close();
+  }
+});
+
+test('main.js: при 401 от getMe выходит с кодом 1', async () => {
+  const f = await fakeTelegram([401]);
+  const child = runMain({ BOT_TOKEN: 'bad', TELEGRAM_API_ROOT: f.root });
+  const code = await new Promise((r) => child.once('exit', r));
+  f.close();
+  assert.equal(code, 1);
+  assert.equal(f.calls.filter((c) => c.method === 'getMe').length, 1);
+});
+
+test('main.js: SIGTERM во время ожидания повтора getMe завершает процесс', { skip: process.platform === 'win32' && 'сигналы на Windows не доставляются как на Linux' }, async () => {
+  const f = await fakeTelegram([500]);
+  const child = runMain({ BOT_TOKEN: 't', TELEGRAM_API_ROOT: f.root });
+  const exited = new Promise((r) => child.once('exit', (code, sig) => r({ code, sig })));
+  while (!f.calls.length) await new Promise((r) => setTimeout(r, 50));
+  child.kill('SIGTERM');
+  const res = await Promise.race([exited, new Promise((r) => setTimeout(() => r('timeout'), 5000))]);
+  f.close();
+  assert.notEqual(res, 'timeout');
+  assert.equal(res.code, 0);
 });

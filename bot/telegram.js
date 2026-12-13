@@ -51,12 +51,14 @@ export function createApi({ token, root = 'https://api.telegram.org', fetchImpl 
 // Long polling: при сбоях сети пауза растёт 1, 2, 4 … 60 с; останавливается по signal.
 export async function poll({ api, onUpdate, signal, timeout = 25, log = console.error, sleepImpl = sleep }) {
   let offset = 0;
+  let confirmed = 0; // offset, который Telegram уже получил
   let failures = 0;
   while (!signal.aborted) {
     let updates;
     try {
       updates = await api.call('getUpdates', { offset, timeout, allowed_updates: ['message', 'callback_query'] }, { signal, timeoutMs: (timeout + 15) * 1000 });
       failures = 0;
+      confirmed = offset;
     } catch (err) {
       if (signal.aborted) break;
       const wait = Math.min(60, 2 ** failures++);
@@ -65,8 +67,13 @@ export async function poll({ api, onUpdate, signal, timeout = 25, log = console.
       continue;
     }
     for (const update of updates) {
+      if (signal.aborted) break; // остальное придёт после перезапуска
       offset = update.update_id + 1;
       try { await onUpdate(update); } catch (err) { log(`Ошибка в обновлении ${update.update_id}: ${err.message}`); }
     }
+  }
+  // При остановке подтверждаем обработанное, иначе после перезапуска ответим второй раз
+  if (offset > confirmed) {
+    await api.call('getUpdates', { offset, timeout: 0, limit: 1 }, { signal: AbortSignal.timeout(3000), timeoutMs: 3000 }).catch(() => {});
   }
 }

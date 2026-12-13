@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createApi, poll } from './telegram.js';
+import { createApi, poll, sleep } from './telegram.js';
 import { COMMANDS, appLink, createHandlers, isHttps } from './handlers.js';
 import { createReminders } from './reminders.js';
 import { createServer } from './server.js';
@@ -8,19 +8,34 @@ import { createServer } from './server.js';
 const env = process.env;
 const root = fileURLToPath(new URL('..', import.meta.url));
 
-if (!env.BOT_TOKEN) {
+const token = (env.BOT_TOKEN ?? '').trim();
+if (!token) {
   console.error('Не задан BOT_TOKEN. Скопируйте .env.example в .env и впишите токен, который выдал @BotFather.');
   process.exit(1);
 }
 
-const api = createApi({ token: env.BOT_TOKEN, root: env.TELEGRAM_API_ROOT || undefined });
+const api = createApi({ token, root: env.TELEGRAM_API_ROOT || undefined });
+const stop = new AbortController();
+// Пока идёт вход в Telegram, завершать нечего: выходим сразу.
+const exitEarly = () => process.exit(0);
+process.on('SIGINT', exitEarly);
+process.on('SIGTERM', exitEarly);
 let me;
-try {
-  me = await api.call('getMe');
-} catch (err) {
-  console.error(`Не удалось войти в Telegram: ${err.message}. Проверьте BOT_TOKEN.`);
-  process.exit(1);
+for (let failures = 0; !me; failures++) {
+  try {
+    me = await api.call('getMe');
+  } catch (err) {
+    if (err.code === 401 || err.code === 404) {
+      console.error(`Не удалось войти в Telegram: ${err.message}. Проверьте BOT_TOKEN.`);
+      process.exit(1);
+    }
+    const wait = Math.min(60, 2 ** failures);
+    console.error(`getMe: ${err.message}. Повтор через ${wait} с`);
+    await sleep(wait * 1000);
+  }
 }
+process.off('SIGINT', exitEarly);
+process.off('SIGTERM', exitEarly);
 
 const webAppUrl = env.WEBAPP_URL ?? '';
 const webOk = isHttps(webAppUrl);
@@ -40,7 +55,6 @@ const port = env.PORT === undefined || env.PORT === '' ? 8080 : Number(env.PORT)
 await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, resolve); })
   .catch((err) => { console.error(`Не удалось запустить сервер на порту ${port}: ${err.message}`); process.exit(1); });
 
-const stop = new AbortController();
 const tick = () => handlers.runReminders().catch((err) => console.error(`Напоминания: ${err.message}`));
 const timer = setInterval(tick, 60_000);
 tick();
