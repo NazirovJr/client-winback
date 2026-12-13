@@ -1,0 +1,12 @@
+{
+  "name": "kto-propal",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Telegram-бот с мини-приложением: кто из клиентов перестал приходить и кому написать сегодня",
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env bot/main.js",
+    "test": "node --test"
+  }
+}

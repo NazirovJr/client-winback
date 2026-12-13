@@ -1,0 +1,9 @@
+.claude/
+.serena/
+node_modules/
+.env
+data/
+# личные заметки и черновики, в публичный репозиторий не идут
+reports/
+research_notes/
+submission/

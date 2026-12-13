@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <!-- connect-src 'none': страница технически не может отправить загруженный файл -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://telegram.org; style-src 'self'; img-src 'self' data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+  <meta name="color-scheme" content="light dark">
+  <title>Кто пропал: каким клиентам пора написать</title>
+  <meta name="description" content="Загрузите выгрузку визитов и увидите, кто из клиентов нарушил свой обычный ритм. Файл остаётся на вашем устройстве.">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <main id="start" class="screen">
+    <h1>Все трое не приходили шесть&nbsp;недель. Пропала только одна.</h1>
+    <div id="hero" class="hero"></div>
+    <p class="lead">У каждого клиента свой ритм. Загрузите выгрузку визитов, и станет видно, кто из него выбился и кому пора написать.</p>
+
+    <div class="actions">
+      <label class="button primary" id="drop">
+        Выбрать файл
+        <input id="file" type="file" multiple accept=".xlsx,.csv,.tsv,.txt,.xls,text/csv,text/plain,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet">
+      </label>
+      <button class="button" id="demo" type="button">Посмотреть на примере</button>
+    </div>
+    <p id="start-error" class="alert" role="alert" hidden></p>
+    <p class="privacy">Файл остаётся на вашем устройстве: отправка данных на этой странице отключена.</p>
+
+    <details class="plain">
+      <summary>Где взять файл</summary>
+      <dl class="sources">
+        <dt>YCLIENTS</dt>
+        <dd>Обзор → Записи → Операции с Excel → Выгрузить в Excel. Ссылка на файл придёт на почту. За один раз выгружается до 5&nbsp;000 записей.</dd>
+        <dt>DIKIDI</dt>
+        <dd>Журнал записей → Экспорт. За один раз выгружается не больше 31 дня, поэтому сохраните несколько файлов и выберите здесь все сразу.</dd>
+        <dt>Своя таблица</dt>
+        <dd>Хватит двух колонок: имя клиента и дата визита. Услуга, сумма и телефон сделают список полезнее. Подойдёт Excel или CSV.</dd>
+      </dl>
+      <p>Берите визиты хотя бы за полгода, лучше за год: ритм считается по истории.</p>
+    </details>
+    <details class="plain" id="paste-box">
+      <summary>Вставить таблицу текстом</summary>
+      <textarea id="paste" rows="6" spellcheck="false" aria-label="Таблица визитов" placeholder="Анна Иванова	12.10.2026	Стрижка	2400&#10;Анна Иванова	16.11.2026	Стрижка	2400"></textarea>
+      <button class="button" id="paste-go" type="button">Посчитать</button>
+    </details>
+  </main>
+
+  <div id="result" hidden>
+    <header class="bar">
+      <div>
+        <strong id="base-title"></strong>
+        <span id="base-note"></span>
+      </div>
+      <button class="link" id="again" type="button">Другой файл</button>
+    </header>
+    <main class="screen">
+      <div id="notes"></div>
+      <section id="tab-list" role="tabpanel" aria-labelledby="nav-list"></section>
+      <section id="tab-numbers" role="tabpanel" aria-labelledby="nav-numbers" hidden></section>
+      <section id="tab-check" role="tabpanel" aria-labelledby="nav-check" hidden></section>
+    </main>
+    <nav class="tabs" role="tablist">
+      <button role="tab" id="nav-list" data-tab="list" aria-controls="tab-list" type="button">Кому писать</button>
+      <button role="tab" id="nav-numbers" data-tab="numbers" aria-controls="tab-numbers" type="button">Цифры</button>
+      <button role="tab" id="nav-check" data-tab="check" aria-controls="tab-check" type="button">Проверка</button>
+    </nav>
+  </div>
+
+  <div id="toast" role="status" aria-live="polite"></div>
+  <noscript><p class="alert">Для расчёта нужен JavaScript: он выполняется прямо на вашем устройстве.</p></noscript>
+  <script type="module" src="app.js"></script>
+</body>
+</html>
